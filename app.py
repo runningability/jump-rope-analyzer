@@ -75,6 +75,12 @@ start, end = st.slider(
     help="準備の動きや練習跳びが数えられたときは、本番の部分だけに絞ってください。")
 
 result = analyzer.analyze(times, body, torso, start, end)
+if result.excluded:
+    st.info("本番の前後の短い動きを除きました："
+            + "、".join(f"{a:.0f}〜{b:.0f}秒の{n}回" for a, b, n in result.excluded))
+    if st.checkbox("除いた動きも数える"):
+        result = analyzer.analyze(times, body, torso, start, end,
+                                  include_short=True)
 
 if result.count == 0:
     st.error("縄跳びを十分に検出できませんでした。")

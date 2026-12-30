@@ -14,6 +14,9 @@ MAX_ANALYSIS_FPS = 32  # これを超える動画は間引く（処理時間対�
 SET_GAP = 1.5          # これより長い間隔は「中断」とみなす（秒）
 MIN_SET_JUMPS = 5      # これより少ない単発の動きは縄跳びとみなさない
 CONTACT_LEVEL = 0.35   # 体の最下点→最高点のうち、離地・着地とみなす高さ
+SHORT_SET_JUMPS = 20   # 本番の前後にある、これ未満の短いまとまりは除外の候補
+SHORT_SET_RATIO = 0.2  # かつ、一番長いまとまりに対してこの割合未満なら除外
+MAX_FILLED = 0.3       # 補った回数がこの割合を超えるまとまりは信用しない
 MIN_EDGE_RISE = 0.3    # セットの最初と最後に必要な上下動（ふだんの跳躍に対する比）
 MIN_AMPLITUDE = 0.10   # 体幹の長さに対する上下動の下限
 
@@ -28,6 +31,7 @@ class Result:
     height: np.ndarray = field(default_factory=lambda: np.array([]))
     pose_rate: float = 0.0
     irregular: int = 0
+    excluded: list = field(default_factory=list)  # [(開始秒, 終了秒, 回数)]
 
     @property
     def count(self):
@@ -210,6 +214,24 @@ def _trim_edges(h, group, peaks, amplitude, period):
     return np.array(group, int)
 
 
+def _main_sets(groups):
+    """本番の前後にある短い動き（準備、片付け、歩き）を分ける。
+
+    途中で引っかかった場合に備え、長いまとまりに挟まれたものは残す。
+    """
+    longest = max(len(g) for g in groups)
+
+    def short(g):
+        return len(g) < SHORT_SET_JUMPS and len(g) < SHORT_SET_RATIO * longest
+
+    first, last = 0, len(groups)
+    while short(groups[first]):
+        first += 1
+    while short(groups[last - 1]):
+        last -= 1
+    return groups[first:last], groups[:first] + groups[last:]
+
+
 def _cross(h, start, stop, level):
     """start から stop へ進み、level を下回る位置を小数で返す。"""
     step = 1 if stop > start else -1
@@ -236,8 +258,11 @@ def _contacts(h, peaks, period):
     return np.array(takeoffs), np.array(landings)
 
 
-def analyze(t, body, torso, start=None, end=None):
-    """姿勢データからジャンプを数える。start / end は解析範囲（秒）。"""
+def analyze(t, body, torso, start=None, end=None, include_short=False):
+    """姿勢データからジャンプを数える。start / end は解析範囲（秒）。
+
+    include_short=True なら、本番の前後の短い動きも数える。
+    """
     result = Result()
     if len(t) == 0:
         return result
@@ -265,9 +290,15 @@ def analyze(t, body, torso, start=None, end=None):
     # 準備や片付けの単発の動きを除く
     groups = [_trim_edges(h, g, peaks, amplitude, period)
               for g in _split(peaks / GRID_HZ)]
-    groups = [g for g in groups if len(g) >= MIN_SET_JUMPS]
+    groups = [g for g in groups
+              if len(g) >= MIN_SET_JUMPS and filled[g].mean() <= MAX_FILLED]
     if not groups:
         return result
+    if not include_short:
+        groups, dropped = _main_sets(groups)
+        result.excluded = [
+            (float(grid[peaks[g[0]]]), float(grid[peaks[g[-1]]]), len(g))
+            for g in dropped]
     keep = np.concatenate(groups)
     peaks, filled = peaks[keep], filled[keep]
 
