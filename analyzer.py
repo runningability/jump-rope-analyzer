@@ -1,5 +1,8 @@
 """縄跳び動画の解析ロジック（画面表示は app.py）。
 
+数え方
+  両足が床から離れ、再び床に着いたら1回
+
 時間の定義
   0秒      : 最初に足が床から離れた瞬間
   N回目    : N回目のジャンプで着地した瞬間
@@ -7,6 +10,7 @@
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.ndimage import maximum_filter1d
 from scipy.signal import butter, find_peaks, sosfiltfilt
 
 GRID_HZ = 120          # 解析用の時間刻み
@@ -17,6 +21,8 @@ CONTACT_LEVEL = 0.35   # 体の最下点→最高点のうち、離地・着地�
 SHORT_SET_JUMPS = 20   # 本番の前後にある、これ未満の短いまとまりは除外の候補
 SHORT_SET_RATIO = 0.2  # かつ、一番長いまとまりに対してこの割合未満なら除外
 MAX_FILLED = 0.3       # 補った回数がこの割合を超えるまとまりは信用しない
+MIN_FOOT_LIFT = 0.04   # 足が浮いたとみなす高さの下限（体幹の長さに対する比）
+FOOT_LIFT_RATIO = 0.3  # かつ、その動画でふだん足が浮く高さに対する比
 MIN_EDGE_RISE = 0.3    # セットの最初と最後に必要な上下動（ふだんの跳躍に対する比）
 MIN_AMPLITUDE = 0.10   # 体幹の長さに対する上下動の下限
 
@@ -31,6 +37,7 @@ class Result:
     height: np.ndarray = field(default_factory=lambda: np.array([]))
     pose_rate: float = 0.0
     irregular: int = 0
+    feet_used: bool = False  # 足の接地を直接確認できたか
     excluded: list = field(default_factory=list)  # [(開始秒, 終了秒, 回数)]
 
     @property
@@ -50,7 +57,7 @@ class Result:
 
 
 def extract_pose(video_path, model_path, progress=None):
-    """全フレームから (時刻, 体の高さ, 体幹の長さ) を取り出す。単位はピクセル。"""
+    """全フレームから (時刻, 体の高さ, 体幹の長さ, 足の高さ) を取り出す。単位はピクセル。"""
     import cv2
     import mediapipe as mp
     from mediapipe.tasks import python
@@ -67,7 +74,7 @@ def extract_pose(video_path, model_path, progress=None):
     total = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
     stride = max(1, int(np.ceil(fps / MAX_ANALYSIS_FPS)))
 
-    times, body, torso = [], [], []
+    times, body, torso, foot = [], [], [], []
     index, last_time, last_ms = 0, -1.0, -1
     with vision.PoseLandmarker.create_from_options(options) as landmarker:
         while video.grab():
@@ -99,13 +106,22 @@ def extract_pose(video_path, model_path, progress=None):
                 shoulder, hip = p[11:13].mean(0), p[23:25].mean(0)
                 body.append((shoulder[1] + hip[1]) / 2)
                 torso.append(np.hypot(*(shoulder - hip)))
+                # 足首・かかと・つま先の平均を左右で求め、低いほうの足を使う。
+                # 片足でも床にあれば「浮いている」とはみなさない。
+                sides = [[27, 29, 31], [28, 30, 32]]
+                seen = np.mean([found[0][i].visibility
+                                for side in sides for i in side])
+                foot.append(max(p[side, 1].mean() for side in sides)
+                            if seen > 0.5 else np.nan)
             else:
                 body.append(np.nan)
                 torso.append(np.nan)
+                foot.append(np.nan)
             if progress and total and index % 15 == 0:
                 progress(min(index / total, 1.0))
     video.release()
-    return np.array(times), np.array(body), np.array(torso)
+    return (np.array(times), np.array(body), np.array(torso),
+            np.array(foot))
 
 
 def _rolling_median(x, width):
@@ -214,6 +230,29 @@ def _trim_edges(h, group, peaks, amplitude, period):
     return np.array(group, int)
 
 
+def _landed(t, foot, torso, grid, peaks, period):
+    """各ジャンプで、両足が床から離れて再び着いたかを調べる。
+
+    足がほとんど映っていない動画では None を返す（体の動きだけで数える）。
+    """
+    good = np.isfinite(foot) & np.isfinite(torso) & (torso > 1)
+    span = (t >= grid[peaks[0]]) & (t <= grid[peaks[-1]])
+    if span.sum() < 10 or good[span].mean() < 0.7:
+        return None
+    y = np.interp(grid, t[good], foot[good])
+    size = np.median(torso[good & span])
+    # 前後1周期あまりで一番低い位置を、その時点の床とみなす
+    lift = (maximum_filter1d(y, int(2.4 * period)) - y) / size
+    reach = max(1, int(0.4 * period))
+    top = np.array([lift[max(0, p - reach):p + reach + 1].max()
+                    for p in peaks])
+    usual = np.median(top[top >= 0.4 * np.percentile(top, 80)])
+    up = top >= max(MIN_FOOT_LIFT, FOOT_LIFT_RATIO * usual)
+    down = np.array([lift[p:p + int(0.8 * period) + 1].min()
+                     for p in peaks]) <= 0.5 * top
+    return up & down
+
+
 def _main_sets(groups):
     """本番の前後にある短い動き（準備、片付け、歩き）を分ける。
 
@@ -258,7 +297,8 @@ def _contacts(h, peaks, period):
     return np.array(takeoffs), np.array(landings)
 
 
-def analyze(t, body, torso, start=None, end=None, include_short=False):
+def analyze(t, body, torso, foot=None, start=None, end=None,
+            include_short=False):
     """姿勢データからジャンプを数える。start / end は解析範囲（秒）。
 
     include_short=True なら、本番の前後の短い動きも数える。
@@ -272,6 +312,7 @@ def analyze(t, body, torso, start=None, end=None, include_short=False):
     if end is not None:
         use &= t <= end
     t, body, torso = t[use], body[use], torso[use]
+    foot = foot[use] if foot is not None else None
     good = np.isfinite(body) & np.isfinite(torso) & (torso > 1)
     result.pose_rate = float(good.mean()) if len(t) else 0.0
     if good.sum() < 20 or t[-1] - t[0] < 1:
@@ -286,6 +327,16 @@ def analyze(t, body, torso, start=None, end=None, include_short=False):
     if len(peaks) == 0:
         return result
     peaks, filled = _recover(peaks, h, missing, amplitude, period)
+
+    # 足が床から離れて、再び着いたものだけを1回とする
+    if foot is not None:
+        landed = _landed(t, foot, torso, grid, peaks, period)
+        if landed is not None:
+            result.feet_used = True
+            keep = landed | filled
+            if not keep.any():
+                return result
+            peaks, filled = peaks[keep], filled[keep]
 
     # 準備や片付けの単発の動きを除く
     groups = [_trim_edges(h, g, peaks, amplitude, period)

@@ -64,7 +64,7 @@ if st.button("解析する", type="primary"):
 if "pose" not in st.session_state or st.session_state.get("pose_id") != video_id:
     st.stop()
 
-times, body, torso = st.session_state["pose"]
+times, body, torso, foot = st.session_state["pose"]
 if len(times) < 2 or not np.isfinite(body).any():
     st.error("動画から姿勢を十分に検出できませんでした。")
     st.stop()
@@ -74,12 +74,12 @@ start, end = st.slider(
     "解析する範囲（秒）", 0.0, length, (0.0, length), 0.1,
     help="準備の動きや練習跳びが数えられたときは、本番の部分だけに絞ってください。")
 
-result = analyzer.analyze(times, body, torso, start, end)
+result = analyzer.analyze(times, body, torso, foot, start, end)
 if result.excluded:
     st.info("本番の前後の短い動きを除きました："
             + "、".join(f"{a:.0f}〜{b:.0f}秒の{n}回" for a, b, n in result.excluded))
     if st.checkbox("除いた動きも数える"):
-        result = analyzer.analyze(times, body, torso, start, end,
+        result = analyzer.analyze(times, body, torso, foot, start, end,
                                   include_short=True)
 
 if result.count == 0:
@@ -114,11 +114,15 @@ if result.count >= 50:
                      "ラップ": clock(result.time_at(n) - previous)})
     st.table(pd.DataFrame(rows).set_index("区間"))
 
-st.caption("0秒は最初に足が床から離れた瞬間、N回目はN回目の着地の瞬間です。"
+st.caption("縄を跳び、両足が床から離れて再び着いたら1回と数えます。"
+           "0秒は最初に足が床から離れた瞬間、N回目はN回目の着地の瞬間です。"
            "引っかかって止まった時間も達成タイムに含みます。")
 
 # ---- 信頼度 ----
 notes = []
+if not result.feet_used:
+    notes.append("足元がはっきり映っていないため、体の上下動から着地を推定しました。"
+                 "足先まで入れて撮ると確実です。")
 if result.pose_rate < 0.9:
     notes.append(f"跳んでいる間に体を検出できたのは{result.pose_rate:.0%}でした。")
 if result.filled.any():
