@@ -1,3 +1,4 @@
+import importlib
 import os
 import tempfile
 
@@ -7,6 +8,9 @@ import pandas as pd
 import streamlit as st
 
 import analyzer
+
+# 公開環境では更新後も古い analyzer が残ることがあるので、必ず読み直す
+importlib.reload(analyzer)
 
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "pose_landmarker_lite.task")
