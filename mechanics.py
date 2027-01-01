@@ -77,9 +77,24 @@ def rise(air):
     return G * air ** 2 / 8
 
 
-def work(air):
-    """1回で重心を持ち上げる仕事（体重1kgあたりJ）。"""
-    return G * rise(air)
+def sink(air, contact):
+    """着地してから重心が沈み込む深さ（m）。脚をばねとみなして求める。"""
+    peak = G * np.pi / 2 * (air + contact) / contact
+    return peak * contact ** 2 / np.pi ** 2 - G * contact ** 2 / 8
+
+
+def work(air, contact):
+    """1回の跳躍で脚がする仕事（体重1kgあたりJ）。
+
+    一番沈んだところから床を離れるまでに重心を持ち上げる分と、
+    離地の速さ（＝床を離れたあとに上がる高さ）を生み出す分の合計。
+    """
+    return G * (sink(air, contact) + rise(air))
+
+
+def power(air, contact):
+    """床を蹴る間の平均パワー（体重1kgあたりW）。接地の後半で蹴るとみなす。"""
+    return work(air, contact) / (contact / 2)
 
 
 def mean_force(air, contact):
@@ -93,6 +108,6 @@ def stiffness(air, contact):
     return np.pi * cycle / (contact ** 2 * (cycle / np.pi - contact / 4))
 
 
-def effectiveness(pace, air):
+def effectiveness(pace, air, contact):
     """有効性指数。ペース（回/分）を、1回の仕事（体重1kgあたりJ）で割る。"""
-    return pace / work(air)
+    return pace / work(air, contact)

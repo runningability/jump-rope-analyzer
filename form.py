@@ -63,6 +63,7 @@ class Report:
     foot_cm: float = np.nan            # 身長をものさしにした、足の高さ
     depth: float = np.nan
     side: float = np.nan
+    swing_cm: float = np.nan           # 沈み込みから頂点までの重心の上下動
     lifted: float = np.nan             # 重心を持ち上げた合計（m）
     first: dict = field(default_factory=dict)   # 最初の1/4の力学量
     last: dict = field(default_factory=dict)    # 最後の1/4の力学量
@@ -211,8 +212,9 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None,
     period, air, contact = _per_jump(result)
     rep.air, rep.contact = float(np.nanmedian(air)), float(np.nanmedian(contact))
     rep.jump_cm = mech.rise(rep.air) * 100
-    usable = np.isfinite(air)
-    rep.lifted = float(np.nanmean(mech.rise(air[usable])) * n)
+    rep.swing_cm = (mech.rise(rep.air)
+                    + mech.sink(rep.air, rep.contact)) * 100
+    rep.lifted = rep.swing_cm / 100 * n
     foot_each = None
     if stature:
         body_each, foot_each = _measured_heights(result, times, joints,
@@ -263,13 +265,16 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None,
                               / rep.quarters[0]["pace"] * 100, 1)
         for i, store in ((0, rep.first), (3, rep.last)):
             f, c = rep.quarters[i]["air"], rep.quarters[i]["contact"]
-            store.update(speed=mech.takeoff_speed(f), work=mech.work(f),
+            store.update(speed=mech.takeoff_speed(f), work=mech.work(f, c),
+                         power=mech.power(f, c),
                          force=mech.mean_force(f, c),
                          spring=mech.stiffness(f, c))
         for q in rep.quarters:
-            q["effect"] = (mech.effectiveness(q["pace"], q["air"])
+            q["effect"] = (mech.effectiveness(q["pace"], q["air"],
+                                                q["contact"])
                            / mech.effectiveness(rep.quarters[0]["pace"],
-                                                rep.quarters[0]["air"]) * 100)
+                                                rep.quarters[0]["air"],
+                                                rep.quarters[0]["contact"]) * 100)
         rep.effect = round(rep.quarters[3]["effect"], 1)
         rep.grade = next(g for limit, g in GRADES if rep.retention >= limit)
         curve = 60 / _smooth(period, 15)
@@ -367,7 +372,8 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None,
             "空中にいる時間が長い",
             f"1回のうち滞空が{share * 100:.0f}%（{_ms(rep.air)}、"
             f"高さの推定 約{rep.jump_cm:.0f}cm）。トップ選手の参考値は約63%です",
-            f"重心を1回に約{rep.jump_cm:.0f}cm、{n}回の合計で"
+            f"一番沈んだところから頂点まで、重心を1回に"
+            f"約{rep.swing_cm:.0f}cm、{n}回の合計で"
             f"約{rep.lifted:.0f}m持ち上げる仕事をしています。"
             "低く跳べれば、同じ回数を少ない仕事で跳べます",
             "必要以上に高く跳んでいる可能性があります。縄を速く回せれば、"
