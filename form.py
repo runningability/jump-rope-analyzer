@@ -185,8 +185,9 @@ def diagnose(result, times, joints, kind=DOUBLE):
                 "range": f"{a + 1}〜{b}回目", "pace": 60 / _quarter(period, i),
                 "air": f, "contact": _quarter(contact, i),
                 "jump": 9.81 * f ** 2 / 8 * 100})
-        rep.retention = (rep.quarters[3]["pace"]
-                         / rep.quarters[0]["pace"] * 100)
+        # 画面に出す桁にそろえ、表示と評価が食い違わないようにする
+        rep.retention = round(rep.quarters[3]["pace"]
+                              / rep.quarters[0]["pace"] * 100, 1)
         rep.grade = next(g for limit, g in GRADES if rep.retention >= limit)
         curve = 60 / _smooth(period, 15)
         rep.pace_curve = np.column_stack([np.arange(1, n + 1), curve])
@@ -277,7 +278,7 @@ def diagnose(result, times, joints, kind=DOUBLE):
         "（今のペースより少し遅い設定から）",
         "「音に合わせて着地する」")
     # 移動は大きく出やすいので上限を設け、ペースに直結する項目を優先する
-    add("depth", min(2.0, (rep.depth - 1) / (DEPTH_LIMIT - 1)),
+    add("depth", np.minimum(2.0, (rep.depth - 1) / (DEPTH_LIMIT - 1)),
         "跳びながら前後に動いている",
         f"カメラとの距離が、いちばん近いときの約{rep.depth:.1f}倍まで"
         "離れました（体の大きさからの推定）",
@@ -286,7 +287,7 @@ def diagnose(result, times, joints, kind=DOUBLE):
         "体幹と着地の安定：床に印をつけ、その上だけで50回×3、"
         "片足バランス 30秒×左右3",
         "「同じ点に着地する」。目線は正面の1点に固定")
-    add("side", min(2.0, rep.side / SIDE_LIMIT),
+    add("side", np.minimum(2.0, rep.side / SIDE_LIMIT),
         "跳びながら左右に動いている",
         f"左右の移動は、胴の長さの約{rep.side:.1f}倍でした",
         "左右の踏み切りの強さや縄の回し方に差がある可能性があります。",
