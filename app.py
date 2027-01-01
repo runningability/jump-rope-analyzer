@@ -240,6 +240,10 @@ if report.first:
 
 # ---- 改善ポイント ----
 st.subheader("改善ポイント")
+if report.flow:
+    st.markdown(f"**この動画の流れ**　{report.flow}")
+if report.kept:
+    st.markdown(f"**保てたところ**　{report.kept}")
 shown = report.findings
 if not shown:
     st.success("目安を超える大きな課題は見つかりませんでした。")
@@ -257,6 +261,8 @@ for i, f in enumerate(shown, 1):
             st.markdown(f"**動きの意味**　{f.meaning}")
         st.markdown(f"**強化するポイント（体づくり）**　{f.strengthen}")
         st.markdown(f"**意識するポイント（動き）**　{f.focus}")
+        if f.goal and f.score >= 1:
+            st.markdown(f"**次の目標**　{f.goal}")
 
 with st.expander("フォームの数値と、出していない項目"):
     def show(value, text):
