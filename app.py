@@ -105,55 +105,37 @@ if result.count == 0:
     st.error("縄跳びを十分に検出できませんでした。")
     st.stop()
 
-rounds = result.count > 1 and st.radio(
-    "数え方", ["跳んだ回数", "縄の周回"], horizontal=True,
-    captions=["最初に床を離れた瞬間が0秒", "1回目の着地が0秒（回数は1つ少ない）"],
-    help="手で計ったときの始め方に合わせて選んでください。「縄の周回」は、"
-         "着地から次の着地までを1周と数えます。") == "縄の周回"
-count = result.count - 1 if rounds else result.count
-zero = float(result.landings[0] if rounds else result.takeoffs[0])
-duration = result.jumping_time - (zero - float(result.takeoffs[0]))
-
-
-def time_at(n):
-    """選んだ数え方で、n回目までにかかった秒数。"""
-    return float(result.landings[n if rounds else n - 1]) - zero
-
-
-pace = count / duration * 60
+pace = result.count / result.jumping_time * 60
 col1, col2, col3 = st.columns(3)
-col1.metric("縄の周回" if rounds else "ジャンプ回数", f"{count} 回")
-col2.metric("跳んでいた時間", clock(duration))
+col1.metric("ジャンプ回数", f"{result.count} 回")
+col2.metric("跳んでいた時間", clock(result.jumping_time))
 col3.metric("ペース", f"{pace:.1f} 回/分")
 
 # ---- 達成タイム ----
 st.subheader("達成タイム")
-if count >= 100:
+if result.count >= 100:
     rows = []
-    for n in range(100, count + 1, 100):
-        previous = time_at(n - 100) if n > 100 else 0
-        rows.append({"回数": f"{n}回目", "タイム": clock(time_at(n)),
-                     "100回ごとのLAP": clock(time_at(n) - previous)})
+    for n in range(100, result.count + 1, 100):
+        previous = result.time_at(n - 100) if n > 100 else 0
+        rows.append({"回数": f"{n}回目", "タイム": clock(result.time_at(n)),
+                     "100回ごとのLAP": clock(result.time_at(n) - previous)})
     st.table(pd.DataFrame(rows).set_index("回数"))
 else:
     st.write("100回に届いていません。")
-st.write(f"最後（{count}回目）：{clock(time_at(count))}")
+st.write(f"最後（{result.count}回目）：{clock(result.time_at(result.count))}")
 
-if count >= 50:
+if result.count >= 50:
     st.subheader("50回ごとのラップ")
     rows = []
-    for n in range(50, count + 1, 50):
-        previous = time_at(n - 50) if n > 50 else 0
+    for n in range(50, result.count + 1, 50):
+        previous = result.time_at(n - 50) if n > 50 else 0
         rows.append({"区間": f"{n - 49}〜{n}回目",
-                     "ラップ": clock(time_at(n) - previous)})
+                     "ラップ": clock(result.time_at(n) - previous)})
     st.table(pd.DataFrame(rows).set_index("区間"))
 
-st.caption(("着地から次の着地までを、縄の1周と数えます。0秒は1回目の着地です。"
-            f"跳んだ回数は{result.count}回です。このあとのデュラビリティと"
-            "改善ポイントは、跳んだ回数で区切っています。" if rounds else
-            "縄を跳び、両足が床から離れて再び着いたら1回と数えます。0秒は最初に"
-            "足が床から離れた瞬間、N回目はN回目の着地の瞬間です。")
-           + "引っかかって止まった時間も達成タイムに含みます。")
+st.caption("縄を跳び、両足が床から離れて再び着いたら1回と数えます。"
+           "0秒は最初に足が床から離れた瞬間、N回目はN回目の着地の瞬間です。"
+           "引っかかって止まった時間も達成タイムに含みます。")
 
 # ---- 跳んだ高さ ----
 report = form.diagnose(result, times, joints, kind, stature)
@@ -334,7 +316,7 @@ marks = pd.DataFrame({
     "秒": result.landings,
     "高さ": np.interp(result.landings, result.grid,
                     np.nan_to_num(result.height)),
-    "回数": np.arange(result.count) + (0 if rounds else 1)})
+    "回数": np.arange(1, result.count + 1)})
 marks = marks[(marks["秒"] >= view) & (marks["秒"] <= view + 10)]
 x = alt.X("秒:Q", scale=alt.Scale(domain=[view, view + 10]), title="動画の時間（秒）")
 y = alt.Y("高さ:Q", title="体の高さ", axis=alt.Axis(labels=False, ticks=False))
