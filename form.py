@@ -29,6 +29,8 @@ SIDE_LIMIT = 1.0          # 左右の移動（体幹の長さに対する比）
 HAND_LEVEL_LIMIT = 0.12   # 左右の手の高さの差（体幹の長さに対する比）
 HAND_SPREAD_GROWTH = 0.12  # 後半に手の幅が変わったとみなす割合
 TILT_LIMIT = 6.0          # 正面から見た体の傾き（度）
+BODY_SHARE = 0.78         # 肩から足首までの長さが身長に占める割合（標準的な体型）
+HEIGHT_GAP = 0.25         # 2つの方法の高さがこれ以上違えば知らせる
 LEAN_LIMIT = 15.0         # 横から見た体の前後の傾き（度）
 
 
@@ -50,6 +52,8 @@ class Report:
     contact: float = np.nan
     rhythm: float = np.nan             # 割合
     jump_cm: float = np.nan
+    body_cm: float = np.nan            # 身長をものさしにした、体が浮いた高さ
+    foot_cm: float = np.nan            # 身長をものさしにした、足の高さ
     depth: float = np.nan
     side: float = np.nan
     quarters: list = field(default_factory=list)
@@ -130,6 +134,51 @@ def _posture(result, times, joints):
     return out
 
 
+def _measured_heights(result, times, joints, stature):
+    """身長をものさしにして、1回ごとの体の上がりと足の高さ（cm）を測る。
+
+    ものさしは跳ぶたびに、その時の体の大きさから作り直す。
+    跳びながら遠ざかっても近づいても、高さの値は変わらない。
+    """
+    n = result.count
+    body_cm, foot_cm = np.full(n, np.nan), np.full(n, np.nan)
+    p = joints[:, :, :2].astype(float)
+    shoulder = (p[:, 11] + p[:, 12]) / 2
+    hip = (p[:, 23] + p[:, 24]) / 2
+    knee = (p[:, 25] + p[:, 26]) / 2
+    ankle = (p[:, 27] + p[:, 28]) / 2
+    # 膝を曲げても変わらないよう、各部の長さを足し合わせる
+    length = sum(np.hypot(*(a - b).T) for a, b in
+                 ((shoulder, hip), (hip, knee), (knee, ankle)))
+    body = (shoulder[:, 1] + hip[:, 1]) / 2
+    # かかととつま先のうち一番低い点。左右では低いほうの足を使う
+    sole = joints[:, [29, 30, 31, 32], 1].astype(float).max(axis=1)
+    seen = joints[:, [29, 30, 31, 32], 2].min(axis=1) > 0.5
+    sole = np.where(seen, sole, np.nan)
+
+    def floor(a, b):
+        m = (times >= a) & (times <= b) & np.isfinite(sole)
+        return np.median(sole[m]) if m.any() else np.nan
+
+    for i in range(n):
+        a, b = result.takeoffs[i], result.landings[i]
+        m = (times >= a) & (times <= b) & np.isfinite(length)
+        if result.filled[i] or m.sum() < 5:
+            continue
+        cm = BODY_SHARE * stature / np.median(length[m])
+        mid, half = (a + b) / 2, (b - a) / 2
+        curve = np.polyfit(times[m] - mid, -body[m], 2)
+        if curve[0] < 0:
+            ends = (np.polyval(curve, -half) + np.polyval(curve, half)) / 2
+            top = curve[2] - curve[1] ** 2 / (4 * curve[0])
+            body_cm[i] = (top - ends) * cm
+        # 床の位置は、跳ぶ直前と直後の接地中の足から決める
+        levels = [floor(a - 0.12, a - 0.03), floor(b + 0.03, b + 0.12)]
+        if np.isfinite(levels).any() and np.isfinite(sole[m]).sum() >= 5:
+            foot_cm[i] = (np.nanmean(levels) - np.nanmin(sole[m])) * cm
+    return body_cm, foot_cm
+
+
 def _view(width):
     """肩幅の見え方から、正面か横かを判断する。"""
     w = np.nanmedian(width) if np.isfinite(width).any() else np.nan
@@ -142,7 +191,7 @@ def _ms(x):
     return f"{x:.2f}秒"
 
 
-def diagnose(result, times, joints, kind=DOUBLE):
+def diagnose(result, times, joints, kind=DOUBLE, stature=None):
     rep = Report()
     n = result.count
     if n < 5:
@@ -150,6 +199,14 @@ def diagnose(result, times, joints, kind=DOUBLE):
     period, air, contact = _per_jump(result)
     rep.air, rep.contact = float(np.nanmedian(air)), float(np.nanmedian(contact))
     rep.jump_cm = 9.81 * rep.air ** 2 / 8 * 100
+    foot_each = None
+    if stature:
+        body_each, foot_each = _measured_heights(result, times, joints,
+                                                 stature)
+        if np.isfinite(body_each).sum() >= 0.5 * n:
+            rep.body_cm = float(np.nanmedian(body_each))
+        if np.isfinite(foot_each).sum() >= 0.5 * n:
+            rep.foot_cm = float(np.nanmedian(foot_each))
     base = _smooth(period, 11)
     rep.rhythm = float(1.4826 * np.nanmedian(np.abs(period - base))
                        / np.nanmedian(period))
@@ -184,7 +241,9 @@ def diagnose(result, times, joints, kind=DOUBLE):
             rep.quarters.append({
                 "range": f"{a + 1}〜{b}回目", "pace": 60 / _quarter(period, i),
                 "air": f, "contact": _quarter(contact, i),
-                "jump": 9.81 * f ** 2 / 8 * 100})
+                "jump": 9.81 * f ** 2 / 8 * 100,
+                "foot": (_quarter(foot_each, i) if np.isfinite(rep.foot_cm)
+                         else np.nan)})
         # 画面に出す桁にそろえ、表示と評価が食い違わないようにする
         rep.retention = round(rep.quarters[3]["pace"]
                               / rep.quarters[0]["pace"] * 100, 1)

@@ -64,7 +64,13 @@ if uploaded_video is None:
 video_id = (uploaded_video.name, uploaded_video.size,
             getattr(uploaded_video, "file_id", None))
 
-kind = st.radio("跳び方", [form.DOUBLE, "前跳び・その他"], horizontal=True)
+left, right = st.columns(2)
+kind = left.radio("跳び方", [form.DOUBLE, "前跳び・その他"], horizontal=True)
+stature = right.number_input(
+    "跳ぶ選手の身長（cm）", min_value=80.0, max_value=230.0, value=None,
+    step=0.5, format="%.1f", placeholder="例：170",
+    help="入れると、足が床から上がった高さもcmで出します。"
+         "空欄のままでも解析できます。")
 
 if st.button("解析する", type="primary"):
     st.session_state.pop("pose", None)
@@ -129,8 +135,32 @@ st.caption("縄を跳び、両足が床から離れて再び着いたら1回と�
            "0秒は最初に足が床から離れた瞬間、N回目はN回目の着地の瞬間です。"
            "引っかかって止まった時間も達成タイムに含みます。")
 
+# ---- 跳んだ高さ ----
+report = form.diagnose(result, times, joints, kind, stature)
+st.subheader("跳んだ高さ")
+c1, c2 = st.columns(2)
+c1.metric("体が浮いた高さ（推定）",
+          f"約{report.jump_cm:.0f}cm" if np.isfinite(report.jump_cm) else "—")
+if np.isfinite(report.foot_cm):
+    c2.metric("足の高さ（推定）", f"約{report.foot_cm:.0f}cm")
+elif stature:
+    st.write("足元がはっきり映っていないため、足の高さは出していません。")
+else:
+    st.write("選手の身長を入れると、足が床から上がった高さも出します。")
+st.caption("体が浮いた高さは、滞空時間から計算します。足の高さは、床から足の"
+           "一番低いところまでで、膝や足首を曲げた分も含みます。"
+           "どちらも、跳びながら前後に動いた分の影響を除いています。")
+if np.isfinite(report.body_cm):
+    gap = report.body_cm / report.jump_cm - 1
+    text = (f"身長をものさしにして映像から測ると、体が浮いた高さは"
+            f"約{report.body_cm:.0f}cmです。")
+    if abs(gap) > form.HEIGHT_GAP:
+        st.warning(text + "滞空時間からの値と差が大きいため、身長の入力と、"
+                   "全身が映っているかを確認してください。")
+    else:
+        st.write(text + "滞空時間からの値とおおむね合っています。")
+
 # ---- デュラビリティ ----
-report = form.diagnose(result, times, joints, kind)
 st.subheader("デュラビリティ")
 if report.quarters:
     c1, c2 = st.columns(2)
@@ -151,11 +181,13 @@ if report.quarters:
     st.table(pd.DataFrame([{
         "区間（回目）": q["range"].replace("回目", ""),
         "回/分": f"{q['pace']:.1f}", "滞空 秒": f"{q['air']:.3f}",
-        "接地 秒": f"{q['contact']:.3f}", "高さ cm": f"{q['jump']:.0f}"}
+        "接地 秒": f"{q['contact']:.3f}", "体の高さ cm": f"{q['jump']:.0f}",
+        **({"足の高さ cm": f"{q['foot']:.0f}"}
+           if np.isfinite(report.foot_cm) else {})}
         for q in report.quarters]).set_index("区間（回目）"))
     st.caption("ペース維持率は、最後の1/4のペース÷最初の1/4のペースです。"
                "97%以上「とても良い」、94%以上「良い」、90%以上「もう一歩」と"
-               "しています（このアプリの目安）。高さは滞空時間からの推定です。")
+               "しています（このアプリの目安）。体の高さは滞空時間からの推定です。")
 else:
     st.write(f"デュラビリティは、{form.MIN_JUMPS}回以上跳んだ動画で出します。")
 
