@@ -8,16 +8,19 @@ import pandas as pd
 import streamlit as st
 
 import analyzer
+import form
 
 # 公開環境では更新後も古い analyzer が残ることがあるので、必ず読み直す
 importlib.reload(analyzer)
+importlib.reload(form)
 
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "pose_landmarker_lite.task")
 
 st.set_page_config(page_title="縄跳び解析ツール", page_icon="🏃")
 st.title("縄跳び解析ツール")
-st.write("縄跳びの動画を選択すると、回数・時間・ペースを解析します。")
+st.write("縄跳びの動画から、回数・時間・ペース・デュラビリティを解析し、"
+         "フォームの改善ポイントを出します。")
 
 
 def clock(seconds):
@@ -51,6 +54,7 @@ with st.expander("精度を上げる撮り方"):
     st.markdown(
         "- カメラを固定し、頭から足先まで全身を入れる\n"
         "- 映る人は1人だけにする\n"
+        "- 手の位置と左右差は正面から、上体の前後の傾きは真横から撮ると分かる\n"
         "- 明るい場所で撮る（暗いと体の輪郭がぶれます）"
     )
 
@@ -60,15 +64,18 @@ if uploaded_video is None:
 video_id = (uploaded_video.name, uploaded_video.size,
             getattr(uploaded_video, "file_id", None))
 
+kind = st.radio("跳び方", [form.DOUBLE, "前跳び・その他"], horizontal=True)
+
 if st.button("解析する", type="primary"):
     st.session_state.pop("pose", None)
     st.session_state["pose"] = read_pose(uploaded_video)
     st.session_state["pose_id"] = video_id
 
-if "pose" not in st.session_state or st.session_state.get("pose_id") != video_id:
+if (len(st.session_state.get("pose", ())) != 5
+        or st.session_state.get("pose_id") != video_id):
     st.stop()
 
-times, body, torso, foot = st.session_state["pose"]
+times, body, torso, foot, joints = st.session_state["pose"]
 if len(times) < 2 or not np.isfinite(body).any():
     st.error("動画から姿勢を十分に検出できませんでした。")
     st.stop()
@@ -121,6 +128,72 @@ if result.count >= 50:
 st.caption("縄を跳び、両足が床から離れて再び着いたら1回と数えます。"
            "0秒は最初に足が床から離れた瞬間、N回目はN回目の着地の瞬間です。"
            "引っかかって止まった時間も達成タイムに含みます。")
+
+# ---- デュラビリティ ----
+report = form.diagnose(result, times, joints, kind)
+st.subheader("デュラビリティ")
+if report.quarters:
+    c1, c2 = st.columns(2)
+    c1.metric("ペース維持率", f"{report.retention:.1f}%")
+    c2.metric("評価", report.grade)
+    st.write(report.summary)
+    if report.drop_at and report.retention < 97:
+        st.write(f"**{report.drop_at}回目あたり**から、入りのペースより"
+                 "3%以上遅い状態が続いています。")
+    curve = pd.DataFrame(report.pace_curve, columns=["回数", "ペース"]).dropna()
+    st.altair_chart(
+        alt.Chart(curve).mark_line(color="#e4572e").encode(
+            x=alt.X("回数:Q", title="回数（回目）"),
+            y=alt.Y("ペース:Q", title="ペース（回/分）",
+                    scale=alt.Scale(zero=False)),
+            tooltip=["回数", alt.Tooltip("ペース:Q", format=".1f")])
+        .properties(height=220))
+    st.table(pd.DataFrame([{
+        "区間（回目）": q["range"].replace("回目", ""),
+        "回/分": f"{q['pace']:.1f}", "滞空 秒": f"{q['air']:.3f}",
+        "接地 秒": f"{q['contact']:.3f}", "高さ cm": f"{q['jump']:.0f}"}
+        for q in report.quarters]).set_index("区間（回目）"))
+    st.caption("ペース維持率は、最後の1/4のペース÷最初の1/4のペースです。"
+               "97%以上「とても良い」、94%以上「良い」、90%以上「もう一歩」と"
+               "しています（このアプリの目安）。高さは滞空時間からの推定です。")
+else:
+    st.write(f"デュラビリティは、{form.MIN_JUMPS}回以上跳んだ動画で出します。")
+
+# ---- 改善ポイント ----
+st.subheader("改善ポイント")
+shown = report.findings
+if not shown:
+    st.success("目安を超える大きな課題は見つかりませんでした。")
+    shown = report.candidates[:1]
+    if shown:
+        st.write("さらに伸ばすなら、次の項目です。")
+for i, f in enumerate(shown, 1):
+    # 目安に届いていない項目は「課題」ではなく、確認する点として見せる
+    title = f.title if f.score >= 1 else f"確認する点：{f.title}（目安の範囲内）"
+    with st.container(border=True):
+        st.markdown(f"#### {i}. {title}")
+        st.markdown(f"**測った結果**　{f.evidence}。")
+        if f.score >= 1:
+            st.markdown(f"**動きの意味**　{f.meaning}")
+        st.markdown(f"**強化するポイント**　{f.strengthen}")
+        st.markdown(f"**意識するポイント**　{f.focus}")
+
+with st.expander("フォームの数値と、出していない項目"):
+    def show(value, text):
+        return text if np.isfinite(value) else "—"
+    st.table(pd.DataFrame([
+        ("撮影の向き（自動判定）", report.view),
+        ("滞空時間", show(report.air, f"{report.air:.3f}秒")),
+        ("接地時間", show(report.contact, f"{report.contact:.3f}秒")),
+        ("ジャンプの高さ（推定）", show(report.jump_cm, f"約{report.jump_cm:.0f}cm")),
+        ("リズムのばらつき", show(report.rhythm, f"{report.rhythm * 100:.1f}%")),
+    ], columns=["項目", "値"]).set_index("項目"))
+    for text in report.skipped:
+        st.write(f"- {text}")
+    st.caption("二重跳びの参考値は、世界王者・ジュニア王者を測った研究"
+               "（Life 2026, 16(7), 1078）によるものです。課題とみなす境目は"
+               "このアプリの目安で、縄の動きと筋力は直接測っていません。"
+               "痛みがあるときは、強化メニューを行わないでください。")
 
 # ---- 信頼度 ----
 notes = []

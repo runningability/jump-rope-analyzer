@@ -57,7 +57,10 @@ class Result:
 
 
 def extract_pose(video_path, model_path, progress=None):
-    """全フレームから (時刻, 体の高さ, 体幹の長さ, 足の高さ) を取り出す。単位はピクセル。"""
+    """全フレームから (時刻, 体の高さ, 体幹の長さ, 足の高さ, 全関節点) を取り出す。
+
+    単位はピクセル。全関節点は (フレーム数, 33, 3) で、中身は x, y, 見えやすさ。
+    """
     import cv2
     import mediapipe as mp
     from mediapipe.tasks import python
@@ -74,7 +77,7 @@ def extract_pose(video_path, model_path, progress=None):
     total = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
     stride = max(1, int(np.ceil(fps / MAX_ANALYSIS_FPS)))
 
-    times, body, torso, foot = [], [], [], []
+    times, body, torso, foot, joints = [], [], [], [], []
     index, last_time, last_ms = 0, -1.0, -1
     with vision.PoseLandmarker.create_from_options(options) as landmarker:
         while video.grab():
@@ -103,6 +106,8 @@ def extract_pose(video_path, model_path, progress=None):
             times.append(now)
             if found:
                 p = np.array([[q.x * w, q.y * h] for q in found[0]])
+                seen_each = np.array([[q.visibility] for q in found[0]])
+                joints.append(np.hstack([p, seen_each]).astype(np.float32))
                 shoulder, hip = p[11:13].mean(0), p[23:25].mean(0)
                 body.append((shoulder[1] + hip[1]) / 2)
                 torso.append(np.hypot(*(shoulder - hip)))
@@ -117,11 +122,12 @@ def extract_pose(video_path, model_path, progress=None):
                 body.append(np.nan)
                 torso.append(np.nan)
                 foot.append(np.nan)
+                joints.append(np.full((33, 3), np.nan, np.float32))
             if progress and total and index % 15 == 0:
                 progress(min(index / total, 1.0))
     video.release()
     return (np.array(times), np.array(body), np.array(torso),
-            np.array(foot))
+            np.array(foot), np.array(joints))
 
 
 def _rolling_median(x, width):
