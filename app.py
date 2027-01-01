@@ -9,9 +9,11 @@ import streamlit as st
 
 import analyzer
 import form
+import mechanics
 
 # 公開環境では更新後も古い analyzer が残ることがあるので、必ず読み直す
 importlib.reload(analyzer)
+importlib.reload(mechanics)
 importlib.reload(form)
 
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -191,6 +193,29 @@ if report.quarters:
 else:
     st.write(f"デュラビリティは、{form.MIN_JUMPS}回以上跳んだ動画で出します。")
 
+# ---- 力学の変化 ----
+if report.first:
+    st.subheader("力学で見た変化")
+    a, b = report.first, report.last
+
+    def change(key):
+        return f"{(b[key] / a[key] - 1) * 100:+.0f}%"
+    st.table(pd.DataFrame([
+        ("離地の速さ", f"{a['speed']:.2f}m/秒", f"{b['speed']:.2f}m/秒",
+         change("speed")),
+        ("1回の仕事（体重1kgあたり）", f"{a['work']:.2f}J", f"{b['work']:.2f}J",
+         change("work")),
+        ("床を押す平均の力", f"体重の{a['force']:.1f}倍",
+         f"体重の{b['force']:.1f}倍", change("force")),
+        ("脚のばねの硬さ", "100", f"{b['spring'] / a['spring'] * 100:.0f}",
+         change("spring")),
+    ], columns=["項目", "最初の1/4", "最後の1/4", "変化"]).set_index("項目"))
+    st.write(f"この動画で、重心を合計**約{report.lifted:.0f}m**"
+             "持ち上げています。")
+    st.caption("滞空時間と接地時間から計算した推定です。力とばねの硬さは"
+               "接地時間のわずかな差で大きく変わるので、値そのものより"
+               "変化を見てください。ばねの硬さは最初の1/4を100としています。")
+
 # ---- 改善ポイント ----
 st.subheader("改善ポイント")
 shown = report.findings
@@ -206,6 +231,7 @@ for i, f in enumerate(shown, 1):
         st.markdown(f"#### {i}. {title}")
         st.markdown(f"**測った結果**　{f.evidence}。")
         if f.score >= 1:
+            st.markdown(f"**力学で見ると**　{f.physics}。")
             st.markdown(f"**動きの意味**　{f.meaning}")
         st.markdown(f"**強化するポイント**　{f.strengthen}")
         st.markdown(f"**意識するポイント**　{f.focus}")
@@ -225,6 +251,9 @@ with st.expander("フォームの数値と、出していない項目"):
     st.caption("二重跳びの参考値は、世界王者・ジュニア王者を測った研究"
                "（Life 2026, 16(7), 1078）によるものです。課題とみなす境目は"
                "このアプリの目安で、縄の動きと筋力は直接測っていません。"
+               "身体重心は、日本人選手の身体部分係数（阿江ほか 1992、"
+               "男子の値）で計算しています。ばねの硬さは Dalleau ほか"
+               "（2004）の方法です。"
                "痛みがあるときは、強化メニューを行わないでください。")
 
 # ---- 信頼度 ----
