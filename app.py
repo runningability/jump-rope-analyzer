@@ -166,8 +166,16 @@ if np.isfinite(report.body_cm):
 st.subheader("デュラビリティ")
 if report.quarters:
     c1, c2 = st.columns(2)
-    c1.metric("ペース維持率", f"{report.retention:.1f}%")
-    c2.metric("評価", report.grade)
+    c1.metric("有効性指数の維持率", f"{report.effect:.1f}%")
+    c2.metric(f"ペース維持率（{report.grade}）", f"{report.retention:.1f}%")
+    work_up = (report.last["work"] / report.first["work"] - 1) * 100
+    pace_down = report.retention - 100
+    if work_up > 3 and pace_down < -1:
+        st.write(f"1回の仕事は**{work_up:.0f}%増えた**のに、ペースは"
+                 f"**{-pace_down:.0f}%落ちています**。体は大きく使っている"
+                 "のに、速さにつながっていません。")
+    elif report.effect >= 97:
+        st.write("出した仕事を、最後まで同じようにペースへつなげられています。")
     st.write(report.summary)
     if report.drop_at and report.retention < 97:
         st.write(f"**{report.drop_at}回目あたり**から、入りのペースより"
@@ -182,12 +190,15 @@ if report.quarters:
         .properties(height=220))
     st.table(pd.DataFrame([{
         "区間（回目）": q["range"].replace("回目", ""),
-        "回/分": f"{q['pace']:.1f}", "滞空 秒": f"{q['air']:.3f}",
+        "回/分": f"{q['pace']:.1f}", "有効性": f"{q['effect']:.0f}", "滞空 秒": f"{q['air']:.3f}",
         "接地 秒": f"{q['contact']:.3f}", "体の高さ cm": f"{q['jump']:.0f}",
         **({"足の高さ cm": f"{q['foot']:.0f}"}
            if np.isfinite(report.foot_cm) else {})}
         for q in report.quarters]).set_index("区間（回目）"))
-    st.caption("ペース維持率は、最後の1/4のペース÷最初の1/4のペースです。"
+    st.caption("有効性指数は「ペース÷1回の仕事」で、出した力がどれだけ速さに"
+               "つながったかを表します。最初の1/4を100としています。仕事は重心を"
+               "持ち上げる分だけで、腕と縄の分は含みません。同じ選手の変化を"
+               "見るための値です。ペース維持率は、最後の1/4のペース÷最初の1/4のペースです。"
                "97%以上「とても良い」、94%以上「良い」、90%以上「もう一歩」と"
                "しています（このアプリの目安）。体の高さは滞空時間からの推定です。")
 else:
@@ -233,8 +244,8 @@ for i, f in enumerate(shown, 1):
         if f.score >= 1:
             st.markdown(f"**力学で見ると**　{f.physics}。")
             st.markdown(f"**動きの意味**　{f.meaning}")
-        st.markdown(f"**強化するポイント**　{f.strengthen}")
-        st.markdown(f"**意識するポイント**　{f.focus}")
+        st.markdown(f"**強化するポイント（体づくり）**　{f.strengthen}")
+        st.markdown(f"**意識するポイント（動き）**　{f.focus}")
 
 with st.expander("フォームの数値と、出していない項目"):
     def show(value, text):
@@ -252,8 +263,11 @@ with st.expander("フォームの数値と、出していない項目"):
                "（Life 2026, 16(7), 1078）によるものです。課題とみなす境目は"
                "このアプリの目安で、縄の動きと筋力は直接測っていません。"
                "身体重心は、日本人選手の身体部分係数（阿江ほか 1992、"
-               "男子の値）で計算しています。ばねの硬さは Dalleau ほか"
-               "（2004）の方法です。"
+               "男子の値）で計算しています。女子や高齢者の係数に替えても、"
+               "高さの差は0.1cm未満でした。ばねの硬さは"
+               " Dalleau ほか（2004）の方法です。動きの考え方は、"
+               "阿江通良・藤井範久『スポーツバイオメカニクス20講』（朝倉書店）"
+               "を参考に、縄跳びへ当てはめたものです。"
                "痛みがあるときは、強化メニューを行わないでください。")
 
 # ---- 信頼度 ----

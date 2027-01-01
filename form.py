@@ -20,6 +20,8 @@ DOUBLE = "二重跳び"
 MIN_JUMPS = 40            # デュラビリティを出すのに必要な回数
 GRADES = [(97, "とても良い"), (94, "良い"), (90, "もう一歩"), (0, "課題あり")]
 
+# トップ選手との比較で判断する項目。最適な条件は選手ごとに違うので後回しにする
+ELITE_BASED = ("air_share", "contact_long")
 ELITE_AIR_SHARE = 0.63    # 二重跳びの、滞空が1周期に占める割合の参考値
 AIR_SHARE_MARGIN = 0.04   # 参考値をこれだけ超えたら課題とする
 CONTACT_LIMIT = 0.21      # 二重跳びで、接地が長いとみなす時間（秒）
@@ -40,6 +42,7 @@ LEAN_LIMIT = 15.0         # 横から見た体の前後の傾き（度）
 @dataclass
 class Finding:
     key: str
+    own: bool       # 本人の動画の中だけで判断した項目か
     score: float    # 1以上で「課題」。大きいほど優先
     title: str
     evidence: str   # 測った数字
@@ -66,6 +69,7 @@ class Report:
     quarters: list = field(default_factory=list)
     retention: float = np.nan          # %
     grade: str = ""
+    effect: float = np.nan             # 有効性指数の維持率（%）
     drop_at: int = 0                   # ペースが落ち始めた回数（0は落ちていない）
     summary: str = ""
     pace_curve: np.ndarray = field(default_factory=lambda: np.empty((0, 2)))
@@ -141,7 +145,7 @@ def _posture(result, times, joints):
     return out
 
 
-def _measured_heights(result, times, joints, stature):
+def _measured_heights(result, times, joints, stature, physique):
     """身長をものさしにして、1回ごとの体の上がりと足の高さ（cm）を測る。
 
     ものさしは跳ぶたびに、その時の体の大きさから作り直す。
@@ -157,7 +161,7 @@ def _measured_heights(result, times, joints, stature):
     # 膝を曲げても変わらないよう、各部の長さを足し合わせる
     length = sum(np.hypot(*(a - b).T) for a, b in
                  ((shoulder, hip), (hip, knee), (knee, ankle)))
-    body = mech.center_of_mass(joints)[:, 1]
+    body = mech.center_of_mass(joints, physique)[:, 1]
     # かかととつま先のうち一番低い点。左右では低いほうの足を使う
     sole = joints[:, [29, 30, 31, 32], 1].astype(float).max(axis=1)
     seen = joints[:, [29, 30, 31, 32], 2].min(axis=1) > 0.5
@@ -198,7 +202,8 @@ def _ms(x):
     return f"{x:.2f}秒"
 
 
-def diagnose(result, times, joints, kind=DOUBLE, stature=None):
+def diagnose(result, times, joints, kind=DOUBLE, stature=None,
+             physique=mech.MALE):
     rep = Report()
     n = result.count
     if n < 5:
@@ -211,7 +216,7 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
     foot_each = None
     if stature:
         body_each, foot_each = _measured_heights(result, times, joints,
-                                                 stature)
+                                                 stature, physique)
         if np.isfinite(body_each).sum() >= 0.5 * n:
             rep.body_cm = float(np.nanmedian(body_each))
         if np.isfinite(foot_each).sum() >= 0.5 * n:
@@ -238,7 +243,7 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
 
     def add(key, score, title, evidence, physics, meaning, strengthen, focus):
         if np.isfinite(score):
-            found.append(Finding(key, float(score), title, evidence, physics,
+            found.append(Finding(key, key not in ELITE_BASED, float(score), title, evidence, physics,
                                  meaning, strengthen, focus))
 
     # ---- デュラビリティ ----
@@ -261,6 +266,11 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
             store.update(speed=mech.takeoff_speed(f), work=mech.work(f),
                          force=mech.mean_force(f, c),
                          spring=mech.stiffness(f, c))
+        for q in rep.quarters:
+            q["effect"] = (mech.effectiveness(q["pace"], q["air"])
+                           / mech.effectiveness(rep.quarters[0]["pace"],
+                                                rep.quarters[0]["air"]) * 100)
+        rep.effect = round(rep.quarters[3]["effect"], 1)
         rep.grade = next(g for limit, g in GRADES if rep.retention >= limit)
         curve = 60 / _smooth(period, 15)
         rep.pace_curve = np.column_stack([np.arange(1, n + 1), curve])
@@ -296,9 +306,11 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
             f"{(rep.last['work'] / rep.first['work'] - 1) * 100:.0f}%増えています",
             "疲れて縄の回転が遅くなり、その分を高く跳んで補っている可能性が"
             "あります。高く跳ぶほど脚を使い、ペースも落ちます。",
-            "手首の回旋の持久力：片手ずつの縄回し 左右各30秒×3、"
-            "二重跳び50回×4（休息60秒、4本とも同じタイムで）",
-            "苦しくなったら「高く」ではなく「手首を速く」")
+            "縄を回す持久力：片手ずつの縄回し 左右各30秒×3。"
+            "力の土台になる体幹と肩：プランク 30秒×3、チューブの肩回旋 "
+            "左右各15回×2。仕上げに二重跳び50回×4（休息60秒、同じタイムで）",
+            "苦しくなったら「高く」ではなく「速く回す」。"
+            "肩→肘→手首→縄の順に、力を先へ伝える")
         g = _growth(contact)
         add("contact_growth", g / CONTACT_GROWTH,
             "後半に接地が長くなる",
@@ -306,12 +318,14 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
             f"最後の1/4は{rep.quarters[3]['contact']:.3f}秒へ{g * 100:.0f}%伸びました",
             f"脚を1本のばねとみなすと、硬さは最初の"
             f"{rep.last['spring'] / rep.first['spring'] * 100:.0f}%です。"
-            "ばねが柔らかいほど沈み込みが深く、接地が長くなります",
-            "ふくらはぎと足首の弾む力（SSC）が疲れで落ち、床に沈む時間が"
-            "増えている可能性があります。",
+            "接地が長いほど衝撃は小さくなりますが、ペースは落ちます",
+            "筋肉と腱を伸ばしてすぐ縮める動き（SSC）が、疲れで間延びしている"
+            "可能性があります。衝撃をやわらげる動きでもあるので、悪いこと"
+            "ばかりではありません。ただ、膝を深く曲げて受けると、膝の負担は"
+            "増えます。",
             "足首の弾性の持久力：両足の連続ポゴジャンプ 20回×4、"
             "カーフレイズ 15回×3",
-            "「床を叩いて、すぐ離れる」")
+            "「沈んだら、すぐ弾む」。膝を深く曲げず、足首で受ける")
         if np.isfinite(rep.foot_cm):
             tuck = [q["foot"] - q["jump"] for q in rep.quarters]
             add("tuck", (tuck[3] - tuck[0]) / TUCK_GROWTH,
@@ -336,12 +350,14 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
                 f"両手の幅が、最初の1/4より{abs(g) * 100:.0f}%"
                 + ("広く" if wider else "狭く") + "なりました",
                 "縄を回す力は、手首のまわりの回転（力のモーメント）で"
-                "生まれます。手の位置が動くと、回転の中心も動きます",
+                "生まれます。回転の半径が大きいほど、速く回すのに大きな力が"
+                "必要です",
                 "手の幅が変わると縄の有効な長さが変わり、引っかかりやすく"
                 "なります。",
                 "肩甲骨まわりと前腕の持久力：手の位置を固定した縄なしの"
                 "手首回し 30秒×4",
-                "「手は最初の位置のまま、肩は重く、手は軽く」")
+                "「手は最初の位置のまま、肩は重く、手は軽く」。"
+                "縄が長すぎないかも確認する")
     else:
         rep.skipped.append(f"デュラビリティは{MIN_JUMPS}回以上跳んだ動画で出します。")
 
@@ -355,7 +371,8 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
             f"約{rep.lifted:.0f}m持ち上げる仕事をしています。"
             "低く跳べれば、同じ回数を少ない仕事で跳べます",
             "必要以上に高く跳んでいる可能性があります。縄を速く回せれば、"
-            "低い跳躍でも2回転が間に合い、ペースを上げられます。",
+            "低い跳躍でも2回転が間に合い、ペースを上げられます。"
+            "ただし、合う高さは選手ごとに違うので、参考として見てください。",
             "縄の回転速度：二重跳び10回の全力ダッシュ×6（休息60秒）、"
             "低い跳躍での二重跳び 20回×4",
             "「手の中で縄を回す」。頭の高さを変えない")
@@ -365,10 +382,11 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
             "トップ選手の参考値は約0.18秒（120回/分のとき）です",
             "跳ぶための力積は「力×時間」です。短い接地で同じ力積を得るには、"
             "床を強く押す必要があります",
-            "着地で沈み込み、弾む力を逃がしている可能性があります。",
+            "衝撃をやわらげられる一方、弾む力を逃がし、ペースが落ちやすく"
+            "なります。衝撃と速さの兼ね合いで決まる項目です。",
             "足首の反発：ポゴジャンプ 20回×4、低い台からのドロップジャンプ "
             "5回×3（慣れてから）",
-            "「床を叩く」。かかとを床につけず、足の前側で弾む")
+            "「沈んだら、すぐ弾む」。かかとを床につけず、足の前側で受ける")
     add("rhythm", rep.rhythm / RHYTHM_LIMIT,
         "リズムが一定でない",
         f"1回ごとの間隔のばらつきは{rep.rhythm * 100:.1f}%です",
@@ -384,7 +402,8 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
         f"カメラとの距離が、いちばん近いときの約{rep.depth:.1f}倍まで"
         "離れました（体の大きさからの推定）",
         "離地したあとは、重心の水平の動きを変えられません（投射体の運動）。"
-        "前後へのずれは、床を真下ではなく斜めに押していることを表します",
+        "前後へのずれは、床を真下ではなく斜めに押していることを表します。"
+        "疲れると、力の向きはずれやすくなります",
         "着地の位置が前後にずれ、そのたびに体を支え直す力を使っています。"
         "カメラを動かしていた場合は、この項目は当てはまりません。",
         "体幹と着地の安定：床に印をつけ、その上だけで50回×3、"
@@ -437,7 +456,9 @@ def diagnose(result, times, joints, kind=DOUBLE, stature=None):
     if rep.view != "横":
         rep.skipped.append("上体の前後の傾きは、真横から撮った動画で出します。")
 
+    # 本人の動画の中での比較を優先し、トップ選手との比較は後に置く
     found.sort(key=lambda f: -f.score)
     rep.candidates = found
-    rep.findings = [f for f in found if f.score >= 1][:3]
+    rep.findings = sorted((f for f in found if f.score >= 1),
+                          key=lambda f: not f.own)[:3]
     return rep
